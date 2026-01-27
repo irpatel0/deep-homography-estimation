@@ -17,11 +17,12 @@ Worcester Polytechnic Institute
 import numpy as np
 import cv2
 import skimage.feature as skf
+import matplotlib.pyplot as plt
+import Helper
 
 # Add any python libraries here
 
 def createFeatureVectors(img, numFeatures):
-
 
     """
     Read a set of images for Panorama stitching
@@ -41,7 +42,7 @@ def createFeatureVectors(img, numFeatures):
 
     #This is just for visualization;
     #marking a pixel red wherever the corner score is bigger than ratio * the greatest score on the map
-    corner_img[cornerHarris>0.001*cornerHarris.max()]=[0,0,255]
+    corner_img[cornerHarris>0.0001*cornerHarris.max()]=[0,0,255]
     cv2.imwrite('corners.png', corner_img)
 
 
@@ -106,7 +107,7 @@ def createFeatureVectors(img, numFeatures):
 
     return vector_coords
 
-def stitchImages(imgA, imgB, vecCoordA, vecCoordB, matchRatio):
+def stitchImages(imgA, imgB, vecCoordA, vecCoordB, matchRatio, RANSAC_iter, RANSAC_tau):
 
     """
     Feature Matching
@@ -136,8 +137,6 @@ def stitchImages(imgA, imgB, vecCoordA, vecCoordB, matchRatio):
             DMatches.append(sorted_potentialDMatches[0])
         idx_a += 1
 
-    
-
     #Create keyPoint objects of each of the corner coordinates in each image
     keyPointsA = []
     for item in vecCoordA:
@@ -161,40 +160,37 @@ def stitchImages(imgA, imgB, vecCoordA, vecCoordB, matchRatio):
     """
     #TODO rn we are using the cv function; switch to implementing it ourselves
 
-    pts1 = []
-    pts2 = []
-    for match in DMatches:
-        keyPointA = keyPointsA[match.queryIdx]
-        keyPointB = keyPointsB[match.trainIdx] 
-        pts1.append([keyPointA.pt[0], keyPointA.pt[1]])
-        pts2.append([keyPointB.pt[0], keyPointB.pt[1]])
+    bestInliers = []
+    for i in range(RANSAC_iter):
+        random_idxs = np.random.randint(0, len(DMatches), 4)
+        random_matches = [DMatches[i] for i in random_idxs]
 
-    pts1 = np.float32(pts1)
-    pts2 = np.float32(pts2)
+        #Get a predicted H from 4 random matches
+        sampleH = Helper.computeHomography(keyPointsA, keyPointsB, random_matches)
+        #Get a list of inliers from that H
+        sampleInliers = Helper.computeSSD(keyPointsA, keyPointsB, DMatches, RANSAC_tau, sampleH)
 
-    #H gives the best homography from image1 to image2
-    #mask tells which points are inliers/outliers (1/0)
-    H, mask = cv2.findHomography(pts1, pts2, cv2.RANSAC, ransacReprojThreshold=5)
-    filtered_DMatches = []
+        #Store the inliers if it has the highest length
+        if len(sampleInliers) > len(bestInliers):
+            bestInliers = sampleInliers
 
-    counter = 0
-    for val in mask.flatten():
-        if val == 1:
-            filtered_DMatches.append(DMatches[counter])
-        counter+=1
+    #Find a homography that matches with our inliers
+    H = Helper.computeHomography(keyPointsA, keyPointsB, bestInliers)
+    #Do a final check of inliers with our final H
+    finalInliers = Helper.computeSSD(keyPointsA, keyPointsB, DMatches, RANSAC_tau, H)
     
-    filteredMatchedImg = cv2.drawMatches(imgA, keyPointsA, imgB, keyPointsB, filtered_DMatches, outImg=None, matchColor=(240, 207, 137), singlePointColor=(0, 0, 255))
-    cv2.imwrite('filteredMatches.png', filteredMatchedImg)
+    inlierMatchedImg = cv2.drawMatches(imgA, keyPointsA, imgB, keyPointsB, finalInliers, outImg=None, matchColor=(240, 207, 137), singlePointColor=(0, 0, 255))
+    cv2.imwrite('inlierMatches.png', inlierMatchedImg)
 
     """
     Image Warping + Blending
     Save Panorama output as mypano.png
     """
 
-    height, width, depth = imgB.shape
-    warpedA = cv2.warpPerspective(imgA, H, (width, height))
+    # height, width, depth = imgB.shape
+    # warpedA = cv2.warpPerspective(imgA, H, (width, height))
 
-    cv2.imwrite('warped.png', warpedA)
+    # cv2.imwrite('warped.png', warpedA)
 
 def main():
     # Add any Command Line arguments here
@@ -205,16 +201,15 @@ def main():
     # NumFeatures = Args.NumFeatures
 
     #for each image in a folder
-    imgA = cv2.imread('Phase1/Data/Train/Set1/{}.jpg'.format(1))
-    imgB = cv2.imread('Phase1/Data/Train/Set1/{}.jpg'.format(2))
+    imgA = cv2.imread('Phase1/Data/Train/Set1/{}.jpg'.format(2))
+    imgB = cv2.imread('Phase1/Data/Train/Set1/{}.jpg'.format(1))
 
-    vecCoordA = createFeatureVectors(imgA, numFeatures=100)
-    vecCoordB = createFeatureVectors(imgB, numFeatures=100)
-
-    print(len(vecCoordA))
+    vecCoordA = createFeatureVectors(imgA, numFeatures=250)
+    vecCoordB = createFeatureVectors(imgB, numFeatures=250)
 
     #lower matchRatio -> more strict
-    stitchImages(imgA, imgB, vecCoordA, vecCoordB, matchRatio=0.75)
+    #RANSAC Tau: 9-> 3 pixel allowance; 16 -> 4 pixel allowance; 25 -> 5 pixel allowance, etc.
+    stitchImages(imgA, imgB, vecCoordA, vecCoordB, matchRatio=0.75, RANSAC_iter=10000, RANSAC_tau=100)
 
 
 if __name__ == "__main__":
