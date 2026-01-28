@@ -1,5 +1,31 @@
 import numpy as np
+import cv2
 
+def matchFeatures(vecCoordSrc, vecCoordDest, matchRatio):
+    matches = []
+    idx_src = 0
+    for itemA in vecCoordSrc:
+        A = np.asarray(itemA[0])
+        idx_dest = 0
+        potentialDMatches = []
+        # compare it to every other vector
+        for itemB in vecCoordDest:
+            B = np.asarray(itemB[0])
+            # compute the sum of square differences between the vectors
+            ssd = np.sum(np.square(A - B))
+            # Create a DMatch object which pairs the two vectors with their score
+            potentialDMatches.append(cv2.DMatch(idx_src, idx_dest, ssd))
+            idx_dest += 1
+        # Sort every pair of vectors by their ssd
+        sorted_potentialDMatches = sorted(potentialDMatches, key=lambda x: x.distance)
+        # If the ratio of lowest dist to second lowest dist is lower than some set ratio, then add it as a DMatch
+        if (
+            sorted_potentialDMatches[0].distance / sorted_potentialDMatches[1].distance
+            < matchRatio
+        ):
+            matches.append(sorted_potentialDMatches[0])
+        idx_src += 1
+    return matches
 
 def computeHomography(keyPointsA, keyPointsB, matches):
     # We want Ah = 0
