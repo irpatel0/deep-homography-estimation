@@ -44,7 +44,7 @@ def createFeatureVectors(img, numFeatures):
     # This is just for visualization;
     # marking a pixel red wherever the corner score is bigger than ratio * the greatest score on the map
     corner_img[cornerHarris > 0.0001 * cornerHarris.max()] = [0, 0, 255]
-    cv2.imwrite("corners.png", corner_img)
+    cv2.imwrite("../Results/corners.png", corner_img)
 
     """
     Perform ANMS: Adaptive Non-Maximal Suppression
@@ -86,7 +86,7 @@ def createFeatureVectors(img, numFeatures):
             anms_image, center=(col, row), radius=2, color=(0, 0, 255), thickness=-1
         )
 
-    cv2.imwrite("ANMS.png", anms_image)
+    cv2.imwrite("../Results/anms.png", anms_image)
 
     """
     Feature Descriptors
@@ -94,6 +94,7 @@ def createFeatureVectors(img, numFeatures):
     """
 
     vector_coords = []
+    descriptors = []
     # Safety padding
     padded_img = cv2.copyMakeBorder(greyscale_img, 20, 20, 20, 20, cv2.BORDER_REFLECT)
     OFFSET = 40
@@ -110,6 +111,18 @@ def createFeatureVectors(img, numFeatures):
         # normalize the vector and add a tuple of (vector, coords) to the list
         normalized_vector = (vector - np.mean(vector)) / np.std(vector)
         vector_coords.append((normalized_vector, (row, col)))
+        descriptors.append(normalized_vector)
+    
+    descriptors = np.array(descriptors)
+    desc_min, desc_max = descriptors.min(), descriptors.max()
+    descriptors_vis = (descriptors - desc_min) / (desc_max - desc_min)
+    plt.figure(figsize=(12, 6))
+    plt.imshow(descriptors_vis, cmap="gray", aspect="auto")
+    plt.xlabel("Descriptor dimension")
+    plt.ylabel("Feature index")
+    plt.title("Feature Descriptors")
+    plt.savefig("../Results/FD.png")
+    plt.close()
 
     return vector_coords
 
@@ -120,11 +133,15 @@ def stitchImages(imgA, imgB, vecCoordA, vecCoordB, matchRatio, RANSAC_iter, RANS
     Save Feature Matching output as matching.png
     """
 
+    #Get all the matches from A -> B
     matchesAB = Helper.matchFeatures(vecCoordA, vecCoordB, matchRatio)
+
+    #Get all the matches from B -> A
     matchesBA = Helper.matchFeatures(vecCoordB, vecCoordA, matchRatio)
 
     DMatches = []
 
+    #Only use matches where both A->B and B->A were the same
     for match_ab in matchesAB:
         for match_ba in matchesBA:
             if match_ab.queryIdx == match_ba.trainIdx and match_ab.trainIdx == match_ba.queryIdx:
@@ -154,7 +171,7 @@ def stitchImages(imgA, imgB, vecCoordA, vecCoordB, matchRatio, RANSAC_iter, RANS
         matchColor=(240, 207, 137),
         singlePointColor=(0, 0, 255),
     )
-    cv2.imwrite("matches.png", matchedImg)
+    cv2.imwrite("../Results/matching.png", matchedImg)
 
     """
     Refine: RANSAC, Estimate Homography
@@ -194,7 +211,7 @@ def stitchImages(imgA, imgB, vecCoordA, vecCoordB, matchRatio, RANSAC_iter, RANS
         matchColor=(240, 207, 137),
         singlePointColor=(0, 0, 255),
     )
-    cv2.imwrite("inlierMatches.png", inlierMatchedImg)
+    cv2.imwrite("../Results/inlierMatches.png", inlierMatchedImg)
 
     if(len(finalInliers) >= minInliers):
 
@@ -243,7 +260,7 @@ def stitchImages(imgA, imgB, vecCoordA, vecCoordB, matchRatio, RANSAC_iter, RANS
         blended /= mask
         blended = blended.astype(np.uint8)
 
-        cv2.imwrite("panorama.png", blended)
+        cv2.imwrite("../Results/mypano.png", blended)
         return blended, True, 
     else:
         return None, False
@@ -252,11 +269,11 @@ def stitchImages(imgA, imgB, vecCoordA, vecCoordB, matchRatio, RANSAC_iter, RANS
 def main():
     # Add any Command Line arguments here
     Parser = argparse.ArgumentParser()
-    Parser.add_argument('--imagesFolder', default='Phase1/Data/Train/CustomSet1/', help='Folder with .jpg images to stitch, Default:Phase1/Data/Train/Set1/')
-    Parser.add_argument('--NumFeatures', default=1000, help='Number of best features to extract from each image, Default:250')
-    Parser.add_argument('--matchRatio', default=0.85, help='Threshold ratio for feature matching; lower -> stricter, Default:0.75')
-    Parser.add_argument('--RANSAC_iter', default=1000, help='Number of iterations for RANSAC, Default:1000')
-    Parser.add_argument('--RANSAC_tau', default=100, help='Threshold for RANSAC inliers, Default:25')
+    Parser.add_argument('--imagesFolder', default='../Data/Train/Set1/', help='Folder with .jpg images to stitch, Default:Phase1/Data/Train/Set1/')
+    Parser.add_argument('--NumFeatures', default=200, help='Number of best features to extract from each image, Default:200')
+    Parser.add_argument('--matchRatio', default=0.8, help='Threshold ratio for feature matching; lower -> stricter, Default:0.8')
+    Parser.add_argument('--RANSAC_iter', default=200, help='Number of iterations for RANSAC, Default:200')
+    Parser.add_argument('--RANSAC_tau', default=25, help='Threshold for RANSAC inliers, Default:25')
     Parser.add_argument('--minInliers', default=10, help='Number of inliers required to stitch images, Default:10')
 
     Args = Parser.parse_args()
