@@ -15,13 +15,15 @@ import sys
 import torch
 import numpy as np
 import torch.nn.functional as F
-import kornia  # You can use this to get the transform and warp in this project
+import lightning.pytorch as pl
+
+#import kornia  # You can use this to get the transform and warp in this project
 
 # Don't generate pyc codes
 sys.dont_write_bytecode = True
 
 
-def LossFn(delta, img_a, patch_b, corners):
+def LossFn(pred_H4Pt, truth_H4Pt):
     ###############################################
     # Fill your loss function of choice here!
     ###############################################
@@ -30,40 +32,64 @@ def LossFn(delta, img_a, patch_b, corners):
     # You can use kornia to get the transform and warp in this project
     # Bonus if you implement it yourself
     ###############################################
-    loss = ...
+    loss = torch.norm(pred_H4Pt - truth_H4Pt, dim=1).mean()
     return loss
 
 
 class HomographyModel(pl.LightningModule):
-    def __init__(self, hparams):
+    def __init__(self):
         super(HomographyModel, self).__init__()
-        self.hparams = hparams
+        # self.hparams = hparams
         self.model = Net()
 
     def forward(self, a, b):
         return self.model(a, b)
 
-    def training_step(self, batch, batch_idx):
-        img_a, patch_a, patch_b, corners, gt = batch
-        delta = self.model(patch_a, patch_b)
-        loss = LossFn(delta, img_a, patch_b, corners)
-        logs = {"loss": loss}
-        return {"loss": loss, "log": logs}
+    def training_step(self, batch):
+        patch_a, patch_b, H4pt = batch
+        pred_H4pt = self.model(patch_a, patch_b)
+        loss = LossFn(pred_H4pt, H4pt)
+        return loss
 
-    def validation_step(self, batch, batch_idx):
-        img_a, patch_a, patch_b, corners, gt = batch
-        delta = self.model(patch_a, patch_b)
-        loss = LossFn(delta, img_a, patch_b, corners)
+    def validation_step(self, batch):
+        patch_a, patch_b, H4pt = batch
+        pred_H4pt = self.model(patch_a, patch_b)
+        loss = LossFn(pred_H4pt, H4pt)
         return {"val_loss": loss}
 
     def validation_epoch_end(self, outputs):
         avg_loss = torch.stack([x["val_loss"] for x in outputs]).mean()
         logs = {"val_loss": avg_loss}
         return {"avg_val_loss": avg_loss, "log": logs}
+    
+class HomoGraphyNetBlock(nn.Module):
+    def __init__(self, in_channels, out_channels, do_pool):
+        super(HomoGraphyNetBlock, self).__init__()
+
+        self.do_pool = do_pool
+
+        self.conv1 = nn.Conv2d(in_channels, out_channels, kernel_size=3, stride=1, padding=1)
+        self.batch1 = nn.BatchNorm2d(out_channels)
+        self.relu1 = nn.ReLU()
+
+        self.conv2 = nn.Conv2d(out_channels, out_channels, kernel_size=3, stride=1, padding=1)
+        self.batch2 = nn.BatchNorm2d(out_channels)
+        self.relu2 = nn.ReLU()
+
+        if(do_pool):
+            self.maxPool = nn.MaxPool2d(kernel_size=2, stride=2)
+
+    def forward(self, x):
+        out = self.relu1(self.batch1(self.conv1(x)))
+        out = self.relu2(self.batch2(self.conv2(out)))
+        if(self.do_pool):
+            out = self.maxPool(out)
+
+        return out
 
 
 class Net(nn.Module):
-    def __init__(self, InputSize, OutputSize):
+    def __init__(self):
         """
         Inputs:
         InputSize - Size of the Input
@@ -73,7 +99,25 @@ class Net(nn.Module):
         #############################
         # Fill your network initialization of choice here!
         #############################
-        ...
+
+        #128 x 128 x 6 -> 64 x 64 x 64
+        self.hBlock1 = HomoGraphyNetBlock(in_channels=6, out_channels=64, do_pool=True)
+        #64 x 64 x 64 -> 32 x 32 x 64
+        self.hBlock2 = HomoGraphyNetBlock(in_channels=64, out_channels=64, do_pool=True)
+        #32 x 32 x 64 -> 16 x 16 x 128
+        self.hBlock3 = HomoGraphyNetBlock(in_channels=64, out_channels=128, do_pool=True)
+        #16 x 16 x 128 -> 16 x 16 x 128
+        self.hBlock4 = HomoGraphyNetBlock(in_channels=128, out_channels=128, do_pool=False)
+
+        self.dropout = nn.Dropout2d(p=0.5)
+
+        #32,768 -> 1024
+        self.fc1 = nn.Linear(32768, 1024)
+        self.relu1 = nn.ReLU()
+        #1024 -> 8
+        self.fc2 = nn.Linear(1024, 8)
+
+
         #############################
         # You will need to change the input size and output
         # size for your Spatial transformer network layer!
@@ -123,7 +167,14 @@ class Net(nn.Module):
         Outputs:
         out - output of the network
         """
-        #############################
-        # Fill your network structure of choice here!
-        #############################
+        x = torch.cat([xa, xb], dim=1)
+        out = self.hBlock1(x)
+        out = self.hBlock2(out)
+        out = self.hBlock3(out)
+        out = self.hBlock4(out)
+        out = self.dropout(out)
+        out = torch.flatten(out, start_dim=1)
+        out = self.relu1(self.fc1(out))
+        out = self.fc2(out)
+        
         return out

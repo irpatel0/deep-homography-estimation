@@ -20,8 +20,8 @@ import cv2
 
 # Add any python libraries here
 
-
 def main():
+
     # Add any Command Line arguments here
     # Parser = argparse.ArgumentParser()
     # Parser.add_argument('--NumFeatures', default=100, help='Number of best features to extract from each image, Default:100')

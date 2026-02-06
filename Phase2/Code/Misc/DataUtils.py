@@ -38,9 +38,10 @@ def SetupAll(BasePath, CheckPointPath):
     """
     # Setup DirNames
     DirNamesTrain = SetupDirNames(BasePath)
+    DirNamesVal = SetupDirNames(BasePath)
 
     # Read and Setup Labels
-    LabelsPathTrain = './TxtFiles/LabelsTrain.txt'
+    LabelsPathTrain = 'Phase2/Code/TxtFiles/LabelsTrain.txt'
     TrainLabels = ReadLabels(LabelsPathTrain)
 
     # If CheckPointPath doesn't exist make the path
@@ -88,7 +89,7 @@ def SetupDirNames(BasePath):
     Outputs:
     Writes a file ./TxtFiles/DirNames.txt with full path to all image files without extension
     """
-    DirNamesTrain = ReadDirNames("./TxtFiles/DirNamesTrain.txt")
+    DirNamesTrain = ReadDirNames("Phase2/Code/TxtFiles/DirNamesTrain.txt")
 
     return DirNamesTrain
 
@@ -98,7 +99,7 @@ def ReadDirNames(ReadPath):
     Inputs:
     ReadPath is the path of the file you want to read
     Outputs:
-    DirNames is the data loaded from ./TxtFiles/DirNames.txt which has full path to all image files without extension
+    DirNames is the data loaded from Phase2/Code/TxtFiles/DirNames.txt which has full path to all image files without extension
     """
     # Read text files
     DirNames = open(ReadPath, "r")

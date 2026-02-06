@@ -47,9 +47,10 @@ import string
 from termcolor import colored, cprint
 import math as m
 from tqdm import tqdm
+import Helper
 
 
-def GenerateBatch(BasePath, DirNamesTrain, TrainCoordinates, ImageSize, MiniBatchSize):
+def GenerateBatch(BasePath, ImgDir, MiniBatchSize):
     """
     Inputs:
     BasePath - Path to COCO folder without "/" at the end
@@ -63,28 +64,32 @@ def GenerateBatch(BasePath, DirNamesTrain, TrainCoordinates, ImageSize, MiniBatc
     I1Batch - Batch of images
     CoordinatesBatch - Batch of coordinates
     """
-    I1Batch = []
-    CoordinatesBatch = []
+    Pa_Batch = []
+    Pb_Batch = []
+    H4Pt_Batch = []
 
     ImageNum = 0
+    dir_length = len(os.listdir(BasePath + os.sep + ImgDir))
     while ImageNum < MiniBatchSize:
         # Generate random image
-        RandIdx = random.randint(0, len(DirNamesTrain) - 1)
+        RandIdx = random.randint(1, dir_length)
 
-        RandImageName = BasePath + os.sep + DirNamesTrain[RandIdx] + ".jpg"
+        RandImageName = BasePath + os.sep + ImgDir + os.sep + str(RandIdx) + ".jpg"
         ImageNum += 1
 
         ##########################################################
         # Add any standardization or data augmentation here!
         ##########################################################
-        I1 = np.float32(cv2.imread(RandImageName))
-        Coordinates = TrainCoordinates[RandIdx]
+        Pa, Pb, H4Pt = Helper.generatePatchAndDeltaCoords(RandImageName)
+        if(Pa is None):
+            continue
 
         # Append All Images and Mask
-        I1Batch.append(torch.from_numpy(I1))
-        CoordinatesBatch.append(torch.tensor(Coordinates))
+        Pa_Batch.append(torch.from_numpy(Pa).permute(2, 0, 1).float() / 255.0)
+        Pb_Batch.append(torch.from_numpy(Pb).permute(2, 0, 1).float() / 255.0)
+        H4Pt_Batch.append(torch.tensor(H4Pt))
 
-    return torch.stack(I1Batch), torch.stack(CoordinatesBatch)
+    return (torch.stack(Pa_Batch), torch.stack(Pb_Batch), torch.stack(H4Pt_Batch))
 
 
 def PrettyPrint(NumEpochs, DivTrain, MiniBatchSize, NumTrainSamples, LatestFile):
@@ -100,11 +105,10 @@ def PrettyPrint(NumEpochs, DivTrain, MiniBatchSize, NumTrainSamples, LatestFile)
 
 
 def TrainOperation(
-    DirNamesTrain,
-    TrainCoordinates,
-    NumTrainSamples,
-    ImageSize,
+    DirNameTrain,
+    DirNameVal,
     NumEpochs,
+    NumTrainSamples,
     MiniBatchSize,
     SaveCheckPoint,
     CheckPointPath,
@@ -139,7 +143,7 @@ def TrainOperation(
     ###############################################
     # Fill your optimizer of choice here!
     ###############################################
-    Optimizer = ...
+    Optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
 
     # Tensorboard
     # Create a summary to monitor loss tensor
@@ -156,15 +160,15 @@ def TrainOperation(
         print("New model initialized....")
 
     for Epochs in tqdm(range(StartEpoch, NumEpochs)):
+        iter_losses = []
         NumIterationsPerEpoch = int(NumTrainSamples / MiniBatchSize / DivTrain)
         for PerEpochCounter in tqdm(range(NumIterationsPerEpoch)):
-            I1Batch, CoordinatesBatch = GenerateBatch(
-                BasePath, DirNamesTrain, TrainCoordinates, ImageSize, MiniBatchSize
+            TrainBatch = GenerateBatch(
+                BasePath, DirNameTrain, MiniBatchSize
             )
 
-            # Predict output with forward pass
-            PredicatedCoordinatesBatch = model(I1Batch)
-            LossThisBatch = LossFn(PredicatedCoordinatesBatch, CoordinatesBatch)
+            # Get the loss from this batch
+            LossThisBatch = model.training_step(TrainBatch)
 
             Optimizer.zero_grad()
             LossThisBatch.backward()
@@ -192,7 +196,12 @@ def TrainOperation(
                 )
                 print("\n" + SaveName + " Model Saved...")
 
-            result = model.validation_step(Batch)
+            ValBatch = GenerateBatch(
+                BasePath, DirNameVal, MiniBatchSize
+            )
+
+            result = model.validation_step(ValBatch)
+            iter_losses.append(result)
             # Tensorboard
             Writer.add_scalar(
                 "LossEveryIter",
@@ -215,6 +224,10 @@ def TrainOperation(
         )
         print("\n" + SaveName + " Model Saved...")
 
+        #Print avg loss per epoch
+        avg_loss = model.validation_epoch_end(iter_losses)
+        print(f"Epoch {Epochs} - Avg. Loss: {avg_loss}")
+
 
 def main():
     """
@@ -227,13 +240,23 @@ def main():
     Parser = argparse.ArgumentParser()
     Parser.add_argument(
         "--BasePath",
-        default="/home/lening/workspace/rbe549/YourDirectoryID_p1/Phase2/Data",
-        help="Base path of images, Default:/home/lening/workspace/rbe549/YourDirectoryID_p1/Phase2/Data",
+        default="Phase2/Data",
+        help="Base path of images, Default:Phase2/Data",
+    )
+    Parser.add_argument(
+        "--DirNameTrain",
+        default="Train",
+        help="Name of train dir, Default:Train",
+    )
+    Parser.add_argument(
+        "--DirNameVal",
+        default="Val",
+        help="Name of train dir, Default:Val",
     )
     Parser.add_argument(
         "--CheckPointPath",
-        default="../Checkpoints/",
-        help="Path to save Checkpoints, Default: ../Checkpoints/",
+        default="Phase2/Checkpoints/",
+        help="Path to save Checkpoints, Default: Phase2/Checkpoints/",
     )
 
     Parser.add_argument(
@@ -256,8 +279,8 @@ def main():
     Parser.add_argument(
         "--MiniBatchSize",
         type=int,
-        default=1,
-        help="Size of the MiniBatch to use, Default:1",
+        default=256,
+        help="Size of the MiniBatch to use, Default:256",
     )
     Parser.add_argument(
         "--LoadCheckPoint",
@@ -267,13 +290,15 @@ def main():
     )
     Parser.add_argument(
         "--LogsPath",
-        default="Logs/",
-        help="Path to save Logs for Tensorboard, Default=Logs/",
+        default="Phase2/Logs/",
+        help="Path to save Logs for Tensorboard, Default=Phase2/Logs/",
     )
 
     Args = Parser.parse_args()
     NumEpochs = Args.NumEpochs
     BasePath = Args.BasePath
+    DirNameTrain = Args.DirNameTrain
+    DirNameVal = Args.DirNameVal
     DivTrain = float(Args.DivTrain)
     MiniBatchSize = Args.MiniBatchSize
     LoadCheckPoint = Args.LoadCheckPoint
@@ -283,7 +308,7 @@ def main():
 
     # Setup all needed parameters including file reading
     (
-        DirNamesTrain,
+        _,
         SaveCheckPoint,
         ImageSize,
         NumTrainSamples,
@@ -301,11 +326,10 @@ def main():
     PrettyPrint(NumEpochs, DivTrain, MiniBatchSize, NumTrainSamples, LatestFile)
 
     TrainOperation(
-        DirNamesTrain,
-        TrainCoordinates,
-        NumTrainSamples,
-        ImageSize,
+        DirNameTrain,
+        DirNameVal,
         NumEpochs,
+        NumTrainSamples,
         MiniBatchSize,
         SaveCheckPoint,
         CheckPointPath,
