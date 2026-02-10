@@ -77,17 +77,15 @@ def GenerateBatch(BasePath, ImgDir, MiniBatchSize):
         RandImageName = BasePath + os.sep + ImgDir + os.sep + str(RandIdx) + ".jpg"
         ImageNum += 1
 
-        ##########################################################
-        # Add any standardization or data augmentation here!
-        ##########################################################
         Pa, Pb, H4Pt = Helper.generatePatchAndDeltaCoords(RandImageName)
         if(Pa is None):
             continue
 
         # Append All Images and Mask
-        Pa_Batch.append(torch.from_numpy(Pa).permute(2, 0, 1).float() / 255.0)
-        Pb_Batch.append(torch.from_numpy(Pb).permute(2, 0, 1).float() / 255.0)
-        H4Pt_Batch.append(torch.tensor(H4Pt))
+        # Zero-center the images (subtract 0.5 to center around 0)
+        Pa_Batch.append(torch.from_numpy(Pa)[None, :, :].float() / 255.0 - 0.5)
+        Pb_Batch.append(torch.from_numpy(Pb)[None, :, :].float() / 255.0 - 0.5)
+        H4Pt_Batch.append(torch.from_numpy(H4Pt).float() / 32)
 
     return (torch.stack(Pa_Batch), torch.stack(Pb_Batch), torch.stack(H4Pt_Batch))
 
@@ -143,7 +141,11 @@ def TrainOperation(
     ###############################################
     # Fill your optimizer of choice here!
     ###############################################
-    Optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
+    Optimizer = torch.optim.AdamW(model.parameters(), lr=5e-4, weight_decay=1e-5)
+    
+    Scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        Optimizer, mode='min', factor=0.5, patience=3
+    )
 
     # Tensorboard
     # Create a summary to monitor loss tensor
@@ -168,10 +170,13 @@ def TrainOperation(
             )
 
             # Get the loss from this batch
+            model.train()
             LossThisBatch = model.training_step(TrainBatch)
 
             Optimizer.zero_grad()
             LossThisBatch.backward()
+            # Gradient clipping to prevent exploding gradients
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             Optimizer.step()
 
             # Save checkpoint every some SaveCheckPoint's iterations
@@ -199,9 +204,8 @@ def TrainOperation(
             ValBatch = GenerateBatch(
                 BasePath, DirNameVal, MiniBatchSize
             )
-
             result = model.validation_step(ValBatch)
-            iter_losses.append(result)
+            iter_losses.append(result["val_loss"].item())
             # Tensorboard
             Writer.add_scalar(
                 "LossEveryIter",
@@ -225,8 +229,10 @@ def TrainOperation(
         print("\n" + SaveName + " Model Saved...")
 
         #Print avg loss per epoch
-        avg_loss = model.validation_epoch_end(iter_losses)
+        avg_loss = sum(iter_losses) / len(iter_losses)
         print(f"Epoch {Epochs} - Avg. Loss: {avg_loss}")
+        
+        Scheduler.step(avg_loss)
 
 
 def main():
@@ -267,7 +273,7 @@ def main():
     Parser.add_argument(
         "--NumEpochs",
         type=int,
-        default=50,
+        default=500,
         help="Number of Epochs to Train for, Default:50",
     )
     Parser.add_argument(

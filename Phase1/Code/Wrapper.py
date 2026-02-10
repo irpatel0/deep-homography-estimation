@@ -127,7 +127,7 @@ def createFeatureVectors(img, numFeatures):
     return vector_coords
 
 
-def stitchImages(imgA, imgB, vecCoordA, vecCoordB, matchRatio, RANSAC_iter, RANSAC_tau, minInliers):
+def getHomography(imgA, imgB, vecCoordA, vecCoordB, matchRatio, RANSAC_iter, RANSAC_tau):
     """
     Feature Matching
     Save Feature Matching output as matching.png
@@ -213,6 +213,9 @@ def stitchImages(imgA, imgB, vecCoordA, vecCoordB, matchRatio, RANSAC_iter, RANS
     )
     cv2.imwrite("../Results/inlierMatches.png", inlierMatchedImg)
 
+    return H, finalInliers
+
+def blend(imgA, imgB, H, finalInliers, minInliers):
     if(len(finalInliers) >= minInliers):
 
         """
@@ -261,7 +264,7 @@ def stitchImages(imgA, imgB, vecCoordA, vecCoordB, matchRatio, RANSAC_iter, RANS
         blended = blended.astype(np.uint8)
 
         cv2.imwrite("../Results/mypano.png", blended)
-        return blended, True, 
+        return blended, True
     else:
         return None, False
 
@@ -296,22 +299,24 @@ def main():
         vecCoordNew = createFeatureVectors(newImg, Args.NumFeatures)
         
         if(baseToNew):
-            stitched_img, success = stitchImages(
+
+            H, finalInliers = getHomography(
                 baseImg,
                 newImg,
                 vecCoordBase,
                 vecCoordNew,
                 matchRatio=Args.matchRatio,
                 RANSAC_iter=Args.RANSAC_iter,
-                RANSAC_tau=Args.RANSAC_tau,
-                minInliers=Args.minInliers
+                RANSAC_tau=Args.RANSAC_tau
             )
+            stitched_img, success = blend(baseImg, newImg, H, finalInliers, Args.minInliers)
+
             if(success == True):
                 baseImg = stitched_img
                 baseToNew = False
                 anyStitch = True
         else:
-            stitched_img, success = stitchImages(
+            H, finalInliers = getHomography(
                 newImg,
                 baseImg,
                 vecCoordNew,
@@ -319,8 +324,9 @@ def main():
                 matchRatio=Args.matchRatio,
                 RANSAC_iter=Args.RANSAC_iter,
                 RANSAC_tau=Args.RANSAC_tau,
-                minInliers=Args.minInliers
             )
+            stitched_img, success = blend(newImg, baseImg, H, finalInliers, Args.minInliers)
+
             if(success == True):
                 baseImg = stitched_img
                 baseToNew = True

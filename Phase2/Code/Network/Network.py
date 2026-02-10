@@ -15,7 +15,6 @@ import sys
 import torch
 import numpy as np
 import torch.nn.functional as F
-import lightning.pytorch as pl
 
 #import kornia  # You can use this to get the transform and warp in this project
 
@@ -32,14 +31,14 @@ def LossFn(pred_H4Pt, truth_H4Pt):
     # You can use kornia to get the transform and warp in this project
     # Bonus if you implement it yourself
     ###############################################
-    loss = torch.norm(pred_H4Pt - truth_H4Pt, dim=1).mean()
+
+    loss = 0.5 * torch.sum((pred_H4Pt - truth_H4Pt)**2, dim=1).mean()
     return loss
 
 
-class HomographyModel(pl.LightningModule):
+class HomographyModel(nn.Module):
     def __init__(self):
         super(HomographyModel, self).__init__()
-        # self.hparams = hparams
         self.model = Net()
 
     def forward(self, a, b):
@@ -100,8 +99,8 @@ class Net(nn.Module):
         # Fill your network initialization of choice here!
         #############################
 
-        #128 x 128 x 6 -> 64 x 64 x 64
-        self.hBlock1 = HomoGraphyNetBlock(in_channels=6, out_channels=64, do_pool=True)
+        #128 x 128 x 2 -> 64 x 64 x 64
+        self.hBlock1 = HomoGraphyNetBlock(in_channels=2, out_channels=64, do_pool=True)
         #64 x 64 x 64 -> 32 x 32 x 64
         self.hBlock2 = HomoGraphyNetBlock(in_channels=64, out_channels=64, do_pool=True)
         #32 x 32 x 64 -> 16 x 16 x 128
@@ -109,9 +108,10 @@ class Net(nn.Module):
         #16 x 16 x 128 -> 16 x 16 x 128
         self.hBlock4 = HomoGraphyNetBlock(in_channels=128, out_channels=128, do_pool=False)
 
-        self.dropout = nn.Dropout2d(p=0.5)
+        # self.dropout1 = nn.Dropout2d(p=0.5)
+        # self.dropout2 = nn.Dropout(p=0.5)
 
-        #32,768 -> 1024
+        #8,192 -> 1024
         self.fc1 = nn.Linear(32768, 1024)
         self.relu1 = nn.ReLU()
         #1024 -> 8
@@ -172,9 +172,10 @@ class Net(nn.Module):
         out = self.hBlock2(out)
         out = self.hBlock3(out)
         out = self.hBlock4(out)
-        out = self.dropout(out)
+        # out = self.dropout1(out)
         out = torch.flatten(out, start_dim=1)
         out = self.relu1(self.fc1(out))
+        # out = self.dropout2(out)
         out = self.fc2(out)
         
         return out
