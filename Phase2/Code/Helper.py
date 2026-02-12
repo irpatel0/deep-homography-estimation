@@ -8,32 +8,42 @@ max_translation_pxl = 16
 buffer = max_pertubation_pxl + max_translation_pxl
 patch_size_pxl = 128
 
+
 def generatePatchAndDeltaCoords(imgDir):
-    
+
     img = cv2.cvtColor(cv2.imread(imgDir), cv2.COLOR_BGR2GRAY)
     img = cv2.resize(img, (320, 240))
     H, W = img.shape
 
-    CA_tl = (np.random.randint(buffer, W - (buffer + patch_size_pxl)), np.random.randint(buffer, H - (buffer + patch_size_pxl)))
+    CA_tl = (
+        np.random.randint(buffer, W - (buffer + patch_size_pxl)),
+        np.random.randint(buffer, H - (buffer + patch_size_pxl)),
+    )
 
-    #Start by making a square patch of size patch_size_pxl at the top left  
-    CA = np.array([
-        [0, 0],
-        [patch_size_pxl , 0],
-        [0, patch_size_pxl],
-        [patch_size_pxl, patch_size_pxl]
-    ])
+    # Start by making a square patch of size patch_size_pxl at the top left
+    CA = np.array(
+        [
+            [0, 0],
+            [patch_size_pxl, 0],
+            [0, patch_size_pxl],
+            [patch_size_pxl, patch_size_pxl],
+        ]
+    )
 
-    #Translate everything according to where the top left corner should be
+    # Translate everything according to where the top left corner should be
     CA = CA + CA_tl
 
-    #Get a random pertubation for each pixel
-    pertubations = np.random.randint(-max_pertubation_pxl, max_pertubation_pxl+1, (4,2))
+    # Get a random pertubation for each pixel
+    pertubations = np.random.randint(
+        -max_pertubation_pxl, max_pertubation_pxl + 1, (4, 2)
+    )
 
-    #Get a random translation that is consistent for each pixel
-    translation = np.random.randint(-max_translation_pxl, max_translation_pxl+1, (1, 2))
+    # Get a random translation that is consistent for each pixel
+    translation = np.random.randint(
+        -max_translation_pxl, max_translation_pxl + 1, (1, 2)
+    )
 
-    #CA and CB are the same size; translation gets broadcasted
+    # CA and CB are the same size; translation gets broadcasted
     CB = CA + pertubations + translation
 
     H_AB = cv2.getPerspectiveTransform(CA.astype(np.float32), CB.astype(np.float32))
@@ -48,7 +58,8 @@ def generatePatchAndDeltaCoords(imgDir):
 
     H_4Pt = (np.ravel(CB - CA)).astype(np.float32)
 
-    return P_a, P_b, H_4Pt
+    return P_a, P_b, H_4Pt, CA.astype(np.float32)
+
 
 def createFeatureVectors(img, numFeatures):
     greyscale_img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
@@ -85,7 +96,6 @@ def createFeatureVectors(img, numFeatures):
     top_k = sorted_radii[:numFeatures]
     top_coords = [t[1] for t in top_k]
 
-
     """
     Feature Descriptors
     """
@@ -109,6 +119,7 @@ def createFeatureVectors(img, numFeatures):
         vector_coords.append((normalized_vector, (row, col)))
 
     return vector_coords
+
 
 def extractPatches(baseImg, newImg, vecCoordSrc, vecCoordDest):
     smallestSSD = float("inf")
@@ -146,17 +157,19 @@ def extractPatches(baseImg, newImg, vecCoordSrc, vecCoordDest):
 
     return baseImg_patch, newImg_patch
 
+
 def computeHomography(DestPoints):
 
-    SourcePoints = np.array([
-        [0, 0],
-        [patch_size_pxl-1, 0],
-        [0, patch_size_pxl-1],
-        [patch_size_pxl-1, patch_size_pxl-1]
-    ])
+    SourcePoints = np.array(
+        [
+            [0, 0],
+            [patch_size_pxl - 1, 0],
+            [0, patch_size_pxl - 1],
+            [patch_size_pxl - 1, patch_size_pxl - 1],
+        ]
+    )
 
-
-    DestPoints = DestPoints.reshape(4,2)
+    DestPoints = DestPoints.reshape(4, 2)
     DestPoints = SourcePoints + DestPoints
 
     # We want Ah = 0
@@ -174,6 +187,7 @@ def computeHomography(DestPoints):
     H = H / H[2, 2]
 
     return H
+
 
 def warpAndBlendImages(baseImg, newImg, H):
     heightA, widthA = baseImg.shape[:2]
@@ -217,5 +231,4 @@ def warpAndBlendImages(baseImg, newImg, H):
     blended /= mask
     blended = blended.astype(np.uint8)
 
-    cv2.imwrite("mypano.png", blended)
     return blended

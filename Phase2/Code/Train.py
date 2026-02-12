@@ -12,43 +12,14 @@ Teaching Assistant in Robotics Engineering,
 Worcester Polytechnic Institute
 """
 
-
-# Dependencies:
-# opencv, do (pip install opencv-python)
-# skimage, do (apt install python-skimage)
-# termcolor, do (pip install termcolor)
-
 import torch
-import torchvision
 from torch.utils.tensorboard import SummaryWriter
-from torchvision import datasets, transforms
-from torch.optim import AdamW
 from Network.Network import HomographyModel
-import cv2
-import sys
-import os
-import numpy as np
-import random
-import skimage
-import PIL
-import os
-import glob
-import random
-from skimage import data, exposure, img_as_float
-import matplotlib.pyplot as plt
-import numpy as np
-import time
 from Misc.MiscUtils import *
 from Misc.DataUtils import *
-from torchvision.transforms import ToTensor
 import argparse
-import shutil
-import string
-from termcolor import colored, cprint
-import math as m
 from tqdm import tqdm
 import Helper
-
 
 def GenerateBatch(BasePath, ImgDir, MiniBatchSize):
     """
@@ -67,6 +38,7 @@ def GenerateBatch(BasePath, ImgDir, MiniBatchSize):
     Pa_Batch = []
     Pb_Batch = []
     H4Pt_Batch = []
+    CA_Batch = []
 
     ImageNum = 0
     dir_length = len(os.listdir(BasePath + os.sep + ImgDir))
@@ -77,7 +49,7 @@ def GenerateBatch(BasePath, ImgDir, MiniBatchSize):
         RandImageName = BasePath + os.sep + ImgDir + os.sep + str(RandIdx) + ".jpg"
         ImageNum += 1
 
-        Pa, Pb, H4Pt = Helper.generatePatchAndDeltaCoords(RandImageName)
+        Pa, Pb, H4Pt, CA = Helper.generatePatchAndDeltaCoords(RandImageName)
         if(Pa is None):
             continue
 
@@ -86,8 +58,10 @@ def GenerateBatch(BasePath, ImgDir, MiniBatchSize):
         Pa_Batch.append(torch.from_numpy(Pa)[None, :, :].float() / 255.0 - 0.5)
         Pb_Batch.append(torch.from_numpy(Pb)[None, :, :].float() / 255.0 - 0.5)
         H4Pt_Batch.append(torch.from_numpy(H4Pt).float() / 32)
+        CA_Batch.append(torch.from_numpy(CA).float())
 
-    return (torch.stack(Pa_Batch), torch.stack(Pb_Batch), torch.stack(H4Pt_Batch))
+    return (torch.stack(Pa_Batch), torch.stack(Pb_Batch), torch.stack(H4Pt_Batch), torch.stack(CA_Batch))
+
 
 
 def PrettyPrint(NumEpochs, DivTrain, MiniBatchSize, NumTrainSamples, LatestFile):
@@ -116,46 +90,23 @@ def TrainOperation(
     LogsPath,
     ModelType,
 ):
-    """
-    Inputs:
-    ImgPH is the Input Image placeholder
-    DirNamesTrain - Variable with Subfolder paths to train files
-    TrainCoordinates - Coordinates corresponding to Train/Test
-    NumTrainSamples - length(Train)
-    ImageSize - Size of the image
-    NumEpochs - Number of passes through the Train data
-    MiniBatchSize is the size of the MiniBatch
-    SaveCheckPoint - Save checkpoint every SaveCheckPoint iteration in every epoch, checkpoint saved automatically after every epoch
-    CheckPointPath - Path to save checkpoints/model
-    DivTrain - Divide the data by this number for Epoch calculation, use if you have a lot of dataor for debugging code
-    LatestFile - Latest checkpointfile to continue training
-    BasePath - Path to COCO folder without "/" at the end
-    LogsPath - Path to save Tensorboard Logs
-        ModelType - Supervised or Unsupervised Model
-    Outputs:
-    Saves Trained network in CheckPointPath and Logs to LogsPath
-    """
-    # Predict output with forward pass
-    model = HomographyModel()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Using device: {device}")
 
-    ###############################################
-    # Fill your optimizer of choice here!
-    ###############################################
-    Optimizer = torch.optim.AdamW(model.parameters(), lr=5e-4, weight_decay=1e-5)
-    
-    Scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-        Optimizer, mode='min', factor=0.5, patience=3
+    model = HomographyModel(mode=ModelType.lower()).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, mode="min", factor=0.5, patience=5, min_lr=1e-7
     )
 
-    # Tensorboard
-    # Create a summary to monitor loss tensor
-    Writer = SummaryWriter(LogsPath)
+    writer = SummaryWriter(LogsPath)
 
     if LatestFile is not None:
         CheckPoint = torch.load(CheckPointPath + LatestFile + ".ckpt")
-        # Extract only numbers from the name
         StartEpoch = int("".join(c for c in LatestFile.split("a")[0] if c.isdigit()))
         model.load_state_dict(CheckPoint["model_state_dict"])
+        optimizer.load_state_dict(CheckPoint["optimizer_state_dict"])
+        print("Loaded latest checkpoint with the name " + LatestFile + "....")
         print("Loaded latest checkpoint with the name " + LatestFile + "....")
     else:
         StartEpoch = 0
@@ -171,13 +122,13 @@ def TrainOperation(
 
             # Get the loss from this batch
             model.train()
-            LossThisBatch = model.training_step(TrainBatch)
+            LossThisBatch, _ = model.training_step(TrainBatch)
 
-            Optimizer.zero_grad()
+            optimizer.zero_grad()
             LossThisBatch.backward()
             # Gradient clipping to prevent exploding gradients
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-            Optimizer.step()
+            optimizer.step()
 
             # Save checkpoint every some SaveCheckPoint's iterations
             if PerEpochCounter % SaveCheckPoint == 0:
@@ -194,7 +145,7 @@ def TrainOperation(
                     {
                         "epoch": Epochs,
                         "model_state_dict": model.state_dict(),
-                        "optimizer_state_dict": Optimizer.state_dict(),
+                        "optimizer_state_dict": optimizer.state_dict(),
                         "loss": LossThisBatch,
                     },
                     SaveName,
@@ -207,13 +158,13 @@ def TrainOperation(
             result = model.validation_step(ValBatch)
             iter_losses.append(result["val_loss"].item())
             # Tensorboard
-            Writer.add_scalar(
+            writer.add_scalar(
                 "LossEveryIter",
                 result["val_loss"],
                 Epochs * NumIterationsPerEpoch + PerEpochCounter,
             )
             # If you don't flush the tensorboard doesn't update until a lot of iterations!
-            Writer.flush()
+            writer.flush()
 
         # Save model every epoch
         SaveName = CheckPointPath + str(Epochs) + "model.ckpt"
@@ -221,7 +172,7 @@ def TrainOperation(
             {
                 "epoch": Epochs,
                 "model_state_dict": model.state_dict(),
-                "optimizer_state_dict": Optimizer.state_dict(),
+                "optimizer_state_dict": optimizer.state_dict(),
                 "loss": LossThisBatch,
             },
             SaveName,
@@ -232,17 +183,10 @@ def TrainOperation(
         avg_loss = sum(iter_losses) / len(iter_losses)
         print(f"Epoch {Epochs} - Avg. Loss: {avg_loss}")
         
-        Scheduler.step(avg_loss)
+        scheduler.step(avg_loss)
 
 
 def main():
-    """
-    Inputs:
-    # None
-    # Outputs:
-    # Runs the Training and testing code based on the Flag
-    #"""
-    # Parse Command Line arguments
     Parser = argparse.ArgumentParser()
     Parser.add_argument(
         "--BasePath",
@@ -267,13 +211,13 @@ def main():
 
     Parser.add_argument(
         "--ModelType",
-        default="Unsup",
-        help="Model type, Supervised or Unsupervised? Choose from Sup and Unsup, Default:Unsup",
+        default="supervised",
+        help="Model type, Supervised or Unsupervised? Choose from supervised and unsupervised, Default:supervised",
     )
     Parser.add_argument(
         "--NumEpochs",
         type=int,
-        default=500,
+        default=50,
         help="Number of Epochs to Train for, Default:50",
     )
     Parser.add_argument(
@@ -285,8 +229,8 @@ def main():
     Parser.add_argument(
         "--MiniBatchSize",
         type=int,
-        default=256,
-        help="Size of the MiniBatch to use, Default:256",
+        default=128,
+        help="Size of the MiniBatch to use, Default:128",
     )
     Parser.add_argument(
         "--LoadCheckPoint",
@@ -308,9 +252,14 @@ def main():
     DivTrain = float(Args.DivTrain)
     MiniBatchSize = Args.MiniBatchSize
     LoadCheckPoint = Args.LoadCheckPoint
-    CheckPointPath = Args.CheckPointPath
+    CheckPointPath = Args.CheckPointPath + os.sep + Args.ModelType + os.sep
     LogsPath = Args.LogsPath
-    ModelType = Args.ModelType
+    ModelType = Args.ModelType.lower()
+
+    if ModelType not in ["supervised", "unsupervised"]:
+        raise ValueError(
+            f"ModelType must be 'supervised' or 'unsupervised', got '{ModelType}'"
+        )
 
     # Setup all needed parameters including file reading
     (

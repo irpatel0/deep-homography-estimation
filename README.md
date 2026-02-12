@@ -33,3 +33,49 @@ python Wrapper.py \
 
 The resulting panorama will be stored in Phase1\Results as mypano.png.
 
+## Phase 2:
+
+This program trains a HomographyNet to get the estimated Homography between images, which is then used to stitch together a panorama
+
+### Requirements
+
+Install dependencies:
+
+```
+pip install -r requirements.txt
+```
+
+### Usage:
+
+#### Training:
+
+Open the MyAutoPano directory and run the following command:
+
+```
+python Phase2/Code/Train.py
+```
+
+Or run with additional arguments (use --help for info)
+
+#### Testing
+
+Open the MyAutoPano directory and run the following command:
+
+```
+python Phase2/Code/Test.py
+```
+
+Or run with additional arguments (use --help for info)
+
+#### Creating Panoramas:
+
+Open the MyAutoPano directory and run the following command:
+
+```
+python Phase2/Code/Wrapper.py
+```
+
+Or run with additional arguments (use --help for info)
+
+The resulting panorama will be stored in AutoPano as mypano.png.
+
