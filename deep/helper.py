@@ -1,7 +1,6 @@
 import os
 import numpy as np
 import cv2
-import skimage.feature as skf
 
 
 max_pertubation_pxl = 16
@@ -10,37 +9,58 @@ buffer = max_pertubation_pxl + max_translation_pxl
 patch_size_pxl = 128
 
 
-def generatePatchAndDeltaCoords(imgDir):
+class PatchPairs:
+    """Keys determine each random pair, independent of worker count or resume."""
+    def __init__(self, folder, seed, training):
+        self.files = sorted(os.path.join(folder, f) for f in os.listdir(folder)
+                            if f.lower().endswith(".jpg"))
+        if not self.files:
+            raise ValueError(f"No images in {folder}")
+        self.seed = seed
+        self.training = training
+
+    def __len__(self):
+        return len(self.files)
+
+    def __getitem__(self, index):
+        rng = np.random.RandomState(self.seed + index)
+        image = self.files[rng.randint(len(self.files)) if self.training else index]
+        return generatePatchAndDeltaCoords(image, rng)
+
+
+def generatePatchAndDeltaCoords(imgDir, rng=None):
+    rng = np.random if rng is None else rng
 
     img = cv2.cvtColor(cv2.imread(imgDir), cv2.COLOR_BGR2GRAY)
     img = cv2.resize(img, (320, 240))
     H, W = img.shape
 
     CA_tl = (
-        np.random.randint(buffer, W - (buffer + patch_size_pxl)),
-        np.random.randint(buffer, H - (buffer + patch_size_pxl)),
+        rng.randint(buffer, W - (buffer + patch_size_pxl)),
+        rng.randint(buffer, H - (buffer + patch_size_pxl)),
     )
 
     # Start by making a square patch of size patch_size_pxl at the top left
-    CA = np.array(
+    last = patch_size_pxl - 1
+    local = np.array(
         [
             [0, 0],
-            [patch_size_pxl, 0],
-            [0, patch_size_pxl],
-            [patch_size_pxl, patch_size_pxl],
-        ]
+            [last, 0],
+            [0, last],
+            [last, last],
+        ], dtype=np.float32
     )
 
     # Translate everything according to where the top left corner should be
-    CA = CA + CA_tl
+    CA = local + CA_tl
 
     # Get a random pertubation for each pixel
-    pertubations = np.random.randint(
+    pertubations = rng.randint(
         -max_pertubation_pxl, max_pertubation_pxl + 1, (4, 2)
     )
 
     # Get a random translation that is consistent for each pixel
-    translation = np.random.randint(
+    translation = rng.randint(
         -max_translation_pxl, max_translation_pxl + 1, (1, 2)
     )
 
@@ -52,17 +72,19 @@ def generatePatchAndDeltaCoords(imgDir):
 
     warped_img = cv2.warpPerspective(img, H_BA, (W, H))
 
-    P_a = img[CA[0][1] : CA[3][1], CA[0][0] : CA[3][0]]
-    P_b = warped_img[CA[0][1] : CA[3][1], CA[0][0] : CA[3][0]]
+    x, y = CA_tl
+    P_a = img[y:y + patch_size_pxl, x:x + patch_size_pxl]
+    P_b = warped_img[y:y + patch_size_pxl, x:x + patch_size_pxl]
     P_a = P_a.astype(np.float32)
     P_b = P_b.astype(np.float32)
 
     H_4Pt = (np.ravel(CB - CA)).astype(np.float32)
 
-    return P_a, P_b, H_4Pt, CA.astype(np.float32)
+    return P_a, P_b, H_4Pt, local
 
 
 def createFeatureVectors(img, numFeatures):
+    import skimage.feature as skf
     greyscale_img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     # cornerHarris() returns a map of the corner score at each pixel
     cornerHarris = cv2.cornerHarris(greyscale_img, 2, 5, 0.05)
@@ -191,46 +213,48 @@ def computeHomography(DestPoints):
     return H
 
 
-def warpAndBlendImages(baseImg, newImg, H):
-    heightA, widthA = baseImg.shape[:2]
-    heightB, widthB = newImg.shape[:2]
+def warpAndBlendImages(images, pairwise):
+    """pairwise[i] maps frame i+1 into frame i. Warp each frame once."""
+    mid = len(images) // 2
+    transforms = [None] * len(images)
+    transforms[mid] = np.eye(3)
+    for i in range(mid + 1, len(images)):
+        transforms[i] = transforms[i - 1] @ pairwise[i - 1]
+    for i in range(mid - 1, -1, -1):
+        transforms[i] = transforms[i + 1] @ np.linalg.inv(pairwise[i])
 
-    # Corners of imgA and imgB
-    cornersA = np.float32(
-        [[0, 0], [widthA, 0], [widthA, heightA], [0, heightA]]
-    ).reshape(-1, 1, 2)
-    cornersB = np.float32(
-        [[0, 0], [widthB, 0], [widthB, heightB], [0, heightB]]
-    ).reshape(-1, 1, 2)
-
-    # Warp corners of imgA using homography H
-    warpedCornersA = cv2.perspectiveTransform(cornersA, H)
+    h, w = images[0].shape[:2]
+    corners = np.float64([[0, 0, 1], [w, 0, 1], [w, h, 1], [0, h, 1]])
+    allCorners = []
+    for H in transforms:
+        points = corners @ H.T
+        depth = points[:, 2:]
+        if not (np.all(depth > 1e-8) or np.all(depth < -1e-8)):
+            raise ValueError("Unbounded panorama transform. Try a smaller frame stride.")
+        allCorners.append(points[:, :2] / depth)
 
     # Combine all corners and find the bounding box for panorama
-    allCorners = np.concatenate((warpedCornersA, cornersB), axis=0)
-    xmin = np.floor(np.min(allCorners[:, 0, 0] - 0.5)).astype(int)
-    ymin = np.floor(np.min(allCorners[:, 0, 1] - 0.5)).astype(int)
-    xmax = np.ceil(np.max(allCorners[:, 0, 0] + 0.5)).astype(int)
-    ymax = np.ceil(np.max(allCorners[:, 0, 1] + 0.5)).astype(int)
+    allCorners = np.concatenate(allCorners, axis=0)
+    xmin, ymin = np.floor(allCorners.min(axis=0))
+    xmax, ymax = np.ceil(allCorners.max(axis=0))
+    width, height = xmax - xmin, ymax - ymin
+    if not np.isfinite(width * height) or width * height > 4 * len(images) * w * h:
+        raise ValueError("Excessive panorama size. Check frame alignment.")
 
     # Translation to keep everything positive
     tx, ty = -xmin, -ymin
     T = np.array([[1, 0, tx], [0, 1, ty], [0, 0, 1]])
 
-    # Warp imgA into panorama space
-    panorama = cv2.warpPerspective(baseImg, T @ H, (xmax - xmin, ymax - ymin))
-
-    # Paste imgB into panorama
-    panoB = np.zeros_like(panorama)
-    panoB[ty : ty + heightB, tx : tx + widthB] = newImg
-
-    # Create masks and blend images in overlapping region
-    maskA = (panorama > 0).astype(np.float32)
-    maskB = (panoB > 0).astype(np.float32)
-    blended = panorama.astype(np.float32) + panoB.astype(np.float32)
-    mask = maskA + maskB
+    # Create masks and blend images in overlapping regions
+    size = (int(width), int(height))
+    blended = np.zeros((size[1], size[0], 3), np.float32)
+    mask = np.zeros(blended.shape[:2], np.float32)
+    maskA = np.ones((h, w), np.float32)
+    for baseImg, H in zip(images, transforms):
+        blended += cv2.warpPerspective(baseImg.astype(np.float32), T @ H, size)
+        mask += cv2.warpPerspective(maskA, T @ H, size)
     mask[mask == 0] = 1  # avoid division by zero
-    blended /= mask
-    blended = blended.astype(np.uint8)
+    blended /= mask[:, :, None]
+    blended = np.clip(np.rint(blended), 0, 255).astype(np.uint8)
 
     return blended

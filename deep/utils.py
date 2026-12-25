@@ -1,16 +1,3 @@
-"""
-CMSC733 Spring 2019: Classical and Deep Learning Approaches for
-Geometric Computer Vision
-Homework 0: Alohomora: Phase 2 Starter Code
-
-
-Author(s):
-Nitin J. Sanket (nitinsan@terpmail.umd.edu)
-PhD Candidate in Computer Science,
-University of Maryland, College Park
-"""
-
-import glob
 import os
 import sys
 
@@ -42,7 +29,7 @@ def SetupAll(BasePath, CheckPointPath):
         os.makedirs(CheckPointPath)
 
     # Save checkpoint every SaveCheckPoint iteration in every epoch, checkpoint saved automatically after every epoch
-    SaveCheckPoint = 100
+    SaveCheckPoint = 250
     # Number of passes of Val data with MiniBatchSize
     NumTestRunsPerEpoch = 5
 
@@ -102,11 +89,13 @@ def ReadDirNames(ReadPath):
 
 
 def FindLatestModel(CheckPointPath):
-    FileList = glob.glob(
-        CheckPointPath + "*.ckpt.index"
-    )  # * means all if need specific format then *.csv
-    LatestFile = max(FileList, key=os.path.getctime)
-    # Strip everything else except needed information
-    LatestFile = LatestFile.replace(CheckPointPath, "")
-    LatestFile = LatestFile.replace(".ckpt.index", "")
+    LatestFile = os.path.join(CheckPointPath, "latest.ckpt")
+    if not os.path.isfile(LatestFile):
+        raise FileNotFoundError(f"No resumable checkpoint at {LatestFile}")
     return LatestFile
+
+
+def save_checkpoint(state, path):
+    import torch
+    torch.save(state, path + ".tmp")
+    os.replace(path + ".tmp", path)

@@ -1,19 +1,3 @@
-#!/usr/bin/evn python
-
-"""
-RBE/CS Fall 2022: Classical and Deep Learning Approaches for
-Geometric Computer Vision
-Project 1: MyAutoPano: Phase 2 Starter Code
-
-
-Author(s):
-Lening Li (lli4@wpi.edu)
-Teaching Assistant in Robotics Engineering,
-Worcester Polytechnic Institute
-"""
-
-# Code starts here:
-
 import numpy as np
 import cv2
 import skimage.feature as skf
@@ -21,8 +5,6 @@ import matplotlib.pyplot as plt
 import helper as Helper
 import argparse
 import os
-
-# Add any python libraries here
 
 
 def createFeatureVectors(img, numFeatures):

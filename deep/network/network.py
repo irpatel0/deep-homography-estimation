@@ -1,21 +1,7 @@
-"""
-RBE/CS Fall 2022: Classical and Deep Learning Approaches for
-Geometric Computer Vision
-Project 1: MyAutoPano: Phase 2 Starter Code
-
-
-Author(s):
-Lening Li (lli4@wpi.edu)
-Teaching Assistant in Robotics Engineering,
-Worcester Polytechnic Institute
-"""
-
 import torch.nn as nn
 import sys
 import torch
 import torch.nn.functional as F
-
-# import kornia  # You can use this to get the transform and warp in this project
 
 # Don't generate pyc codes
 sys.dont_write_bytecode = True
@@ -30,12 +16,19 @@ class TensorDLT(nn.Module):
         """
         Args:
             H4Pt: [B, 8] - Predicted displacements for 4 corners (dx1,dy1,dx2,dy2,dx3,dy3,dx4,dy4)
-            corners: [B, 4, 2] - Original corner positions in normalized coordinates
+            corners: [B, 4, 2] - Patch-local corner positions in pixels
 
         Returns:
             H: [B, 3, 3] - Homography matrices
         """
         B = H4Pt.shape[0]
+
+        # Normalize both sets in the same frame before solving for H.
+        corners = corners.float()
+        center = corners.mean(dim=1, keepdim=True)
+        scale = (corners - center).abs().amax(dim=(1, 2), keepdim=True)
+        corners = (corners - center) / scale
+        H4Pt = H4Pt.float() / scale.view(B, 1)
 
         # Extract x,y coordinates of the 4 corners
         x = corners[:, :, 0]
@@ -60,25 +53,30 @@ class TensorDLT(nn.Module):
         A = torch.cat([A1, A2], dim=1)
         b = torch.cat([x_prime, y_prime], dim=1)
 
-        # (A^T * A) * h = A^T * b
-        AtA = torch.bmm(A.transpose(1, 2), A)
-        Atb = torch.bmm(A.transpose(1, 2), b.unsqueeze(-1))
-
-        # Add small regularization to prevent singular matrices during inversion
-        reg = 1e-4 * torch.eye(8, device=A.device).unsqueeze(0)
-        h = torch.linalg.solve(AtA + reg, Atb).squeeze(-1)
+        h = torch.linalg.solve(A, b.unsqueeze(-1)).squeeze(-1)
 
         # Append h9=1 (normalized so bottom right = 1)
         h = torch.cat([h, torch.ones(B, 1, device=H4Pt.device)], dim=1)
         H = h.view(B, 3, 3)
 
-        return H
+        # Undo the common coordinate normalization.
+        T = torch.eye(3, device=A.device).repeat(B, 1, 1)
+        T[:, :2, :2] /= scale
+        T[:, :2, 2] = (-center / scale).squeeze(1)
+        inv_T = torch.eye(3, device=A.device).repeat(B, 1, 1)
+        inv_T[:, :2, :2] *= scale
+        inv_T[:, :2, 2] = center.squeeze(1)
+        # A horizon through the patch makes its sampling grid unbounded.
+        depth = (corners * H[:, None, 2, :2]).sum(-1) + 1
+        if not (depth > 1e-5).all():
+            raise FloatingPointError("Degenerate homography in TensorDLT")
+        return inv_T @ H @ T
 
 
 class SpatialTransformer(nn.Module):
     """
     Applies a homography transformation to warp an image patch.
-    Uses inverse warping to avoid holes in the output.
+    H already maps output locations to input sampling coordinates.
     """
 
     def __init__(self):
@@ -91,7 +89,7 @@ class SpatialTransformer(nn.Module):
             H: [B, 3, 3] - Homography matrices
 
         Returns:
-            warped: [B, C, H, W] - Warped patches
+            Warped patches and normalized sampling grid
         """
         B, _, H_p, W_p = patch.shape
 
@@ -107,9 +105,7 @@ class SpatialTransformer(nn.Module):
         grid = grid.view(-1, 3).T
         grid = grid.unsqueeze(0).repeat(B, 1, 1)
 
-        # Inverse warping
-        H_inv = torch.inverse(H)
-        coords = torch.bmm(H_inv, grid)
+        coords = torch.bmm(H, grid)
         coords = coords[:, :2, :] / (coords[:, 2:3, :] + 1e-8)  # normalize
         x_norm = 2 * coords[:, 0, :] / (W_p - 1) - 1
         y_norm = 2 * coords[:, 1, :] / (H_p - 1) - 1
@@ -126,7 +122,7 @@ class SpatialTransformer(nn.Module):
             padding_mode="zeros",
             align_corners=True,
         )
-        return warped
+        return warped, sample_grid
 
 
 class HomoGraphyNetBlock(nn.Module):
@@ -169,17 +165,20 @@ class Net(nn.Module):
         self.hBlock3 = HomoGraphyNetBlock(
             in_channels=64, out_channels=128, do_pool=True
         )
-        # 16 x 16 x 128 -> 16 x 16 x 128
+        # 16 x 16 x 128 -> 8 x 8 x 128
         self.hBlock4 = HomoGraphyNetBlock(
-            in_channels=128, out_channels=128, do_pool=False
+            in_channels=128, out_channels=128, do_pool=True
         )
 
-        # 32768 -> 512
-        self.fc1 = nn.Linear(32768, 1028)
+        # 8192 -> 512
+        self.fc1 = nn.Linear(8192, 512)
 
         self.relu = nn.ReLU()
         # 512 -> 8
-        self.fc2 = nn.Linear(1028, 8)
+        self.dropout = nn.Dropout(0.2)
+        self.fc2 = nn.Linear(512, 8)
+        nn.init.normal_(self.fc2.weight, std=1e-4)
+        nn.init.zeros_(self.fc2.bias)
 
     def forward(self, patch_a, patch_b):
         """
@@ -199,7 +198,7 @@ class Net(nn.Module):
         x = torch.flatten(x, 1)
 
         x = self.relu(self.fc1(x))
-        x = self.fc2(x)
+        x = self.fc2(self.dropout(x))
         return x
 
 
@@ -218,19 +217,27 @@ class HomographyModel(nn.Module):
     def forward(self, a, b):
         return self.model(a, b)
 
+    def decode(self, prediction):
+        """Convert raw network output to pixel offsets for all consumers."""
+        prediction = prediction.float()
+        if self.mode == "unsupervised":
+            prediction = torch.tanh(prediction)
+        return prediction * 32.0
+
     def LossFn(self, H4Pt_pred, patch_a, patch_b, corners, H4Pt_gt=None):
         if self.mode == "unsupervised":
-
-            # Limits extreme predictions to prevent numerical instability in DLT
-            H4Pt_pixels = torch.tanh(H4Pt_pred) * 32.0
-
-            # Convert normalized corners to pixel coordinates (assuming 128x128 patches)
-            corners_pixels = corners * 127.0
-
-            H_pred = self.dlt(H4Pt_pixels, corners_pixels)
-            patch_a_warped = self.stn(patch_a, H_pred)
-
-            loss = F.l1_loss(patch_a_warped, patch_b)
+            with torch.autocast(device_type=patch_a.device.type, enabled=False):
+                H4Pt_pixels = self.decode(H4Pt_pred)
+                H_pred = self.dlt(H4Pt_pixels, corners)
+                patch_a_warped, grid = self.stn(patch_a.float(), H_pred)
+                valid = (grid.abs() <= 1).all(dim=-1)
+                error = (patch_a_warped - patch_b).abs().squeeze(1)
+                count = valid.sum(dim=(1, 2))
+                photo = (error * valid).sum(dim=(1, 2)) / count.clamp_min(1)
+                # Discourage escaping the loss by discarding most of a patch.
+                outside = F.relu(grid.abs() - 1).mean(dim=(1, 2, 3))
+                low_overlap = count < 0.5 * valid.shape[1] * valid.shape[2]
+                loss = (photo + low_overlap * (1.0 + outside)).mean()
         elif self.mode == "supervised":
             patch_a_warped = None
             loss = F.mse_loss(H4Pt_pred, H4Pt_gt)

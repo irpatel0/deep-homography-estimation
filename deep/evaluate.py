@@ -1,23 +1,4 @@
-#!/usr/bin/env python
-"""
-RBE/CS Fall 2022: Classical and Deep Learning Approaches for
-Geometric Computer Vision
-Project 1: MyAutoPano: Phase 2 Starter Code
-
-
-Author(s):
-Lening Li (lli4@wpi.edu)
-Teaching Assistant in Robotics Engineering,
-Worcester Polytechnic Institute
-"""
-
-
-# Dependencies:
-# opencv, do (pip install opencv-python)
-# skimage, do (apt install python-skimage)
-
 import os
-import random
 import sys
 import numpy as np
 import argparse
@@ -43,10 +24,11 @@ def TestOperation(model, ImgPath, device=torch.device("cpu")):
 
     batch_size = 16
     image_files = [
-        os.path.join(ImgPath, f"{i}.jpg")
-        for i in range(1, len(os.listdir(ImgPath)) + 1)
+        os.path.join(ImgPath, f)
+        for f in sorted(os.listdir(ImgPath)) if f.lower().endswith(".jpg")
     ]
 
+    identity_epe = 0.0
     total_epe = 0.0
     num_images = 0
 
@@ -54,10 +36,11 @@ def TestOperation(model, ImgPath, device=torch.device("cpu")):
     for i in tqdm(range(0, len(image_files), batch_size), desc="Testing"):
         batch_files = image_files[i : i + batch_size]
 
-        Pa_batch, Pb_batch, H4Pt_batch, Corners_Batch = [], [], [], []
+        Pa_batch, Pb_batch, H4Pt_batch = [], [], []
 
-        for img_file in batch_files:
-            Pa, Pb, H4Pt, corners = Helper.generatePatchAndDeltaCoords(img_file)
+        for index, img_file in enumerate(batch_files, start=i):
+            rng = np.random.RandomState(42 + index)
+            Pa, Pb, H4Pt, _ = Helper.generatePatchAndDeltaCoords(img_file, rng)
             if Pa is None:
                 continue
 
@@ -65,7 +48,6 @@ def TestOperation(model, ImgPath, device=torch.device("cpu")):
             Pa_batch.append(torch.from_numpy(Pa)[None, :, :].float() / 255.0 - 0.5)
             Pb_batch.append(torch.from_numpy(Pb)[None, :, :].float() / 255.0 - 0.5)
             H4Pt_batch.append(torch.from_numpy(H4Pt).float())
-            Corners_Batch.append(torch.from_numpy(corners).float() / (Pa.shape[0] - 1))
 
         if len(Pa_batch) == 0:
             continue
@@ -73,16 +55,18 @@ def TestOperation(model, ImgPath, device=torch.device("cpu")):
         Pa_batch = torch.stack(Pa_batch).to(device)
         Pb_batch = torch.stack(Pb_batch).to(device)
         H4Pt_batch = torch.stack(H4Pt_batch).to(device)
-        Corners_Batch = torch.stack(Corners_Batch).to(device)
 
         with torch.no_grad():
-            pred_H4Pt = model(Pa_batch, Pb_batch)
+            pred_H4Pt = model.decode(model(Pa_batch, Pb_batch))
 
+        identity_epe += EPE(torch.zeros_like(H4Pt_batch), H4Pt_batch).item() * len(Pa_batch)
         batch_epe = EPE(pred_H4Pt, H4Pt_batch)
         total_epe += batch_epe.item() * len(Pa_batch)
         num_images += len(Pa_batch)
 
-    return total_epe / num_images if num_images > 0 else float("nan")
+    if not num_images:
+        raise ValueError(f"No evaluation pairs in {ImgPath}")
+    return total_epe / num_images, identity_epe / num_images
 
 
 def main():
@@ -90,7 +74,7 @@ def main():
     Inputs:
     None
     Outputs:
-    Prints out the confusion matrix with accuracy
+    Prints model and identity corner errors in pixels
     """
 
     # Parse Command Line arguments
@@ -98,8 +82,8 @@ def main():
     Parser.add_argument(
         "--ModelPath",
         dest="ModelPath",
-        default="checkpoints/supervised/0a0model.ckpt",
-        help="Path to load latest model from, Default:checkpoints/supervised/0a0model.ckpt",
+        default=None,
+        help="Defaults to checkpoints/<mode>/best.pt",
     )
     Parser.add_argument(
         "--TrainImgPath",
@@ -126,7 +110,7 @@ def main():
     )
 
     Args = Parser.parse_args()
-    ModelPath = Args.ModelPath
+    ModelPath = Args.ModelPath or f"checkpoints/{Args.ModelType.lower()}/best.pt"
     TrainImgPath = Args.TrainImgPath
     ValImgPath = Args.ValImgPath
     TestImgPath = Args.TestImgPath
@@ -136,16 +120,18 @@ def main():
 
     if not os.path.exists(ModelPath):
         raise FileNotFoundError(f"Model not found at {ModelPath}")
-    CheckPoint = torch.load(ModelPath, map_location=device)
+    CheckPoint = torch.load(ModelPath, map_location=device, weights_only=True)
+    if CheckPoint.get("mode", model.mode) != model.mode:
+        raise ValueError("Checkpoint does not match --ModelType")
     model.load_state_dict(CheckPoint["model_state_dict"])
     model.eval()
 
-    train_epe = TestOperation(model, TrainImgPath, device=device)
-    val_epe = TestOperation(model, ValImgPath, device=device)
-    test_epe = TestOperation(model, TestImgPath, device=device)
-    print(f"Train EPE: {train_epe:.4f}")
-    print(f"Val EPE: {val_epe:.4f}")
-    print(f"Test EPE: {test_epe:.4f}")
+    train_epe, train_identity = TestOperation(model, TrainImgPath, device=device)
+    val_epe, val_identity = TestOperation(model, ValImgPath, device=device)
+    test_epe, test_identity = TestOperation(model, TestImgPath, device=device)
+    print(f"Train EPE: {train_epe:.4f} px | Identity EPE: {train_identity:.4f} px")
+    print(f"Val EPE: {val_epe:.4f} px | Identity EPE: {val_identity:.4f} px")
+    print(f"Test EPE: {test_epe:.4f} px | Identity EPE: {test_identity:.4f} px")
 
 if __name__ == "__main__":
     main()
